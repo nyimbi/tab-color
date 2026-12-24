@@ -78,19 +78,40 @@ async function writeTabStyles(map) {
 }
 
 async function setTabStyle(tabId, style) {
-  const map = await readTabStyles();
-  map[String(tabId)] = style;
-  await writeTabStyles(map);
+  await mutateTabStyles((map) => {
+    map[String(tabId)] = style;
+  });
 }
 
 async function clearTabStyle(tabId) {
-  const map = await readTabStyles();
-  delete map[String(tabId)];
-  await writeTabStyles(map);
+  await mutateTabStyles((map) => {
+    delete map[String(tabId)];
+  });
+}
+
+// The map is a single value that every writer reads, edits and writes back, so
+// two overlapping messages can each start from the same snapshot and the second
+// commit erases the first. Chaining mutations makes the read-modify-write
+// atomic with respect to this worker. Returns the mutate callback's value.
+let styleChain = Promise.resolve();
+
+function mutateTabStyles(mutate) {
+  const step = async () => {
+    const map = await readTabStyles();
+    const result = await mutate(map);
+    await writeTabStyles(map);
+    return result;
+  };
+  const run = () => step();
+  styleChain = styleChain.then(run, run);
+  return styleChain;
 }
 
 // --- Favicon decoration ----------------------------------------------------
-// Runs in the page's world, so it must be fully self-contained.
+//
+// executeScript serialises this function into the target tab's isolated world,
+// so it cannot close over anything from this file — hence the inline constants
+// and the lack of any TCC reference.
 
 function decorateFavicon(color) {
   try {
@@ -240,15 +261,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'tcc:setTabStyle') {
     const tabId = message.tabId;
     if (tabId == null) { respond({ ok: false }); return true; }
-    const p = message.style
-      ? setTabStyle(tabId, message.style)
-      : clearTabStyle(tabId);
-    p.then(() => {
-      if (message.style) {
+    const step = () => mutateTabStyles((map) => {
+      if (message.style) map[String(tabId)] = message.style;
+      else delete map[String(tabId)];
+    }).then(() => {
+      // The favicon dot is a tab-strip signal, so it follows the same switch the
+      // content script obeys rather than being added whenever a colour is picked.
+      if (message.style && message.style.tabStripSignal) {
         decorateTab(tabId, message.style.color).catch(() => {});
       } else {
-        undecorateTab(tabId).catch(() => {});
+        return undecorateTab(tabId);
       }
+    });
+    step().then(() => {
       respond({ ok: true });
     }).catch(() => respond({ ok: false }));
     return true;
@@ -271,18 +296,44 @@ async function activeTab() {
   return tab;
 }
 
+function backgroundStyle(color, settings) {
+  return {
+    action: 'apply',
+    technique: 'background',
+    color,
+    opacity: 1,
+    text: T.contrastText(color),
+    textSpacing: !!(settings && settings.textSpacing),
+    reducedMotion: !!(settings && settings.reducedMotion),
+    contrastGuard: true,
+    tabStripSignal: !!(settings && settings.tabStripSignal)
+  };
+}
+
+// Everything that has to follow a committed per-tab style, in one place: the
+// page repaints, and the tab-strip signals agree with what it now shows.
+async function afterStyleSet(tabId, style) {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: 'tcc:refresh' });
+  } catch (e) {
+    // No content script (e.g. a page loaded before install); the next load
+    // picks the style up from per-tab memory.
+  }
+  if (style && style.tabStripSignal) {
+    syncGroupPill(tabId, style.color).catch(() => {});
+    decorateTab(tabId, style.color).catch(() => {});
+  } else {
+    await undecorateTab(tabId);
+  }
+}
+
 async function applyToActiveTab(style) {
   const tab = await activeTab();
   if (!tab) return;
   if (T.isRestricted(tab.url)) return;
 
   await setTabStyle(tab.id, style);
-  try {
-    await chrome.tabs.sendMessage(tab.id, { type: 'tcc:refresh' });
-  } catch (e) {
-    // No content script (e.g. a page loaded before install); the next load
-    // picks the style up from per-tab memory.
-  }
+  await afterStyleSet(tab.id, style);
 }
 
 chrome.commands.onCommand.addListener((command) => {
@@ -305,25 +356,22 @@ chrome.commands.onCommand.addListener((command) => {
     if (command === 'cycle') {
       const tab = await activeTab();
       if (!tab) return;
-      const map = await readTabStyles();
-      const existing = map[String(tab.id)];
+      if (T.isRestricted(tab.url)) return;
       const palette = T.PALETTE;
-      let nextIndex = 0;
-      if (existing && existing.color) {
-        const at = palette.indexOf(existing.color.toUpperCase());
-        nextIndex = at >= 0 ? (at + 1) % palette.length : 0;
-      }
-      await applyToActiveTab({
-        action: 'apply',
-        technique: 'background',
-        color: palette[nextIndex],
-        opacity: 1,
-        text: T.contrastText(palette[nextIndex]),
-        textSpacing: !!settings.textSpacing,
-        reducedMotion: !!settings.reducedMotion,
-        contrastGuard: true,
-        tabStripSignal: !!settings.tabStripSignal
+      // Read the predecessor and commit the successor as one transaction, so two
+      // quick presses advance twice instead of both seeing the same colour.
+      const style = await mutateTabStyles((map) => {
+        const existing = map[String(tab.id)];
+        let nextIndex = 0;
+        if (existing && existing.color) {
+          const at = palette.indexOf(String(existing.color).toUpperCase());
+          if (at >= 0) nextIndex = (at + 1) % palette.length;
+        }
+        const next = backgroundStyle(palette[nextIndex], settings);
+        map[String(tab.id)] = next;
+        return next;
       });
+      await afterStyleSet(tab.id, style);
       return;
     }
 
@@ -332,17 +380,7 @@ chrome.commands.onCommand.addListener((command) => {
       const index = Number(match[1]) - 1;
       const color = favorites[index];
       if (!color) return;
-      await applyToActiveTab({
-        action: 'apply',
-        technique: 'background',
-        color,
-        opacity: 1,
-        text: T.contrastText(color),
-        textSpacing: !!settings.textSpacing,
-        reducedMotion: !!settings.reducedMotion,
-        contrastGuard: true,
-        tabStripSignal: !!settings.tabStripSignal
-      });
+      await applyToActiveTab(backgroundStyle(color, settings));
     }
   })().catch(() => {});
 });

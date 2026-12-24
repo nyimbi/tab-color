@@ -169,6 +169,13 @@
       measured ratio and whether it was adjusted.
     </div>
     <div class="help-block">
+      <strong>Text spacing</strong> widens line, letter and word spacing (WCAG
+      1.4.12) on paragraphs, list items and quotations. It deliberately leaves
+      layout containers alone, since relaying out every <kbd>div</kbd> breaks
+      navigation and tables; a page can opt an element out with
+      <kbd>data-tcc-spacing="off"</kbd>.
+    </div>
+    <div class="help-block">
       <strong>Signal in tab strip</strong> also colours the group pill and adds a
       dot to the favicon, so colours are visible before you switch tabs.
     </div>
@@ -179,8 +186,9 @@
     <div class="help-block">
       <strong>Keyboard:</strong> <kbd>Alt+Shift+C</kbd> cycle ·
       <kbd>Alt+Shift+1</kbd>/<kbd>2</kbd> favorites ·
-      <kbd>Alt+Shift+R</kbd> reset.
-      <a class="link" id="openShortcuts" href="#">Change shortcuts</a>
+      <kbd>Alt+Shift+R</kbd> reset. Chrome registers only four shortcuts from the
+      manifest, so favorites 3 and 4 ship unbound:
+      <a class="link" id="openShortcuts" href="#">give them keys here</a>.
     </div>
   </div>
 

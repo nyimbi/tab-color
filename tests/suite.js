@@ -43,6 +43,14 @@ function loadTCC(src){ const c={}; vm.createContext(c); vm.runInContext(src,c); 
   ck('unsavable case flagged', uns.meetsMinimum===false);
   const fine=T.findSafeAlpha('#F4ECD8','#3B2F1E','#FFFFFF',0.55,0.15,'multiply');
   ck('fine case untouched', fine.alpha===0.55 && fine.meetsMinimum===true);
+  // An off-grid request that already clears the minimum must come back unchanged
+  // and must not be described as an adjustment.
+  const offgrid=T.findSafeAlpha('#F4ECD8','#3B2F1E','#FFFFFF',0.58,0.15,'multiply');
+  ck('off-grid request kept exactly', offgrid.alpha===0.58 && offgrid.adjusted===false, JSON.stringify(offgrid));
+  // When it does have to come down, it should land on the same 5% grid the slider
+  // uses rather than on an arbitrary offset of the request.
+  const lowered=T.findSafeAlpha('#1A1A1A','#666666','#FFFFFF',0.88,0.15,'normal');
+  ck('lowered alpha snaps to the 5% grid', Math.round(lowered.alpha*100)%5===0 && lowered.adjusted===true, JSON.stringify(lowered));
   ck('group colour mapping', T.nearestGroupColor('#1A73E8')==='blue');
 }
 
@@ -55,29 +63,50 @@ function loadTCC(src){ const c={}; vm.createContext(c); vm.runInContext(src,c); 
         attributes:{},children:[],parentNode:null,isConnected:true,textContent:'',
         setAttribute(k,v){this.attributes[k]=v;},getAttribute(k){return this.attributes[k];},removeAttribute(k){delete this.attributes[k];},
         appendChild(c){c.parentNode=this;this.children.push(c);nodes.push(c);return c;},
-        removeChild(c){this.children=this.children.filter(x=>x!==c);c.parentNode=null;},
+        removeChild(c){this.children=this.children.filter(x=>x!==c);c.parentNode=null;c.isConnected=false;},
         attachShadow(){this.shadow={children:[],appendChild(c){this.children.push(c);}};return this.shadow;},
         querySelectorAll(){return[];},querySelector(){return null;}};
       return n;
     }
     const doc={documentElement:el('html'),head:el('head'),body:el('body'),createElement:el,
-      getElementById(id){return nodes.find(n=>n.id===id)||null;},addEventListener(){},readyState:'complete'};
+      getElementById(id){return nodes.filter(n=>n.id===id&&n.isConnected).pop()||null;},
+      addEventListener(){},readyState:'complete',querySelector(){return null;}};
     doc.documentElement.appendChild(doc.head); doc.documentElement.appendChild(doc.body);
     return doc;
   }
-  function runContent(cfg){
-    const doc=makeDom(); const sent=[];
+  const css=(hex)=>{const n=parseInt(hex.slice(1),16);return 'rgb('+((n>>16)&255)+', '+((n>>8)&255)+', '+(n&255)+')';};
+  function runContent(cfg,opts){
+    opts=opts||{};
+    const doc=makeDom(); const sent=[]; const listeners=[]; let gsCalls=0;
     const chrome={storage:{local:{get(k,cb){cb({tccConfig:cfg});}},onChanged:{addListener(){}}},
       runtime:{lastError:null,sendMessage(m,cb){
-        if(m.type==='tcc:getTabStyle'){ if(cb) cb(null); return; }
-        sent.push(m); if(cb)cb(); },onMessage:{addListener(){}}}};
+        if(m.type==='tcc:getTabStyle'){
+          if(opts.noReply) return;
+          const style=opts.manualList?(opts.manualList[gsCalls]||null):opts.manual;
+          gsCalls++;
+          const answer=()=>cb(style?{style:style}:null);
+          if(opts.delay){ setTimeout(answer,opts.delay); return; }
+          answer(); return;
+        }
+        sent.push(m); if(cb)cb(); },onMessage:{addListener(f){listeners.push(f);}}}};
+    // getComputedStyle reflects our own !important fill while it is enabled, so a
+    // probe that failed to account for it reports the fill back as the page.
+    function getComputedStyle(){
+      const sheet=doc.getElementById('tcc-page-style');
+      if(sheet && !sheet.disabled){
+        const bg=/background-color: (#[0-9a-f]{6})/i.exec(sheet.textContent);
+        const fg=/[^-]color: (#[0-9a-f]{6})/i.exec(sheet.textContent);
+        if(bg) return {backgroundColor:css(bg[1]), color:fg?css(fg[1]):'rgb(0, 0, 0)'};
+      }
+      return {backgroundColor:opts.pageBg||'rgb(255, 255, 255)',color:opts.pageFg||'rgb(0, 0, 0)'};
+    }
     const ctx={document:doc,chrome,console,
       setInterval:()=>0, setTimeout:(fn,ms)=>setTimeout(fn,ms), clearTimeout:(t)=>clearTimeout(t),
-      location:{href:'https://e.com/'},
-      getComputedStyle:()=>({backgroundColor:'rgb(255, 255, 255)',color:'rgb(0, 0, 0)'})};
+      location:{href:opts.url||'https://e.com/'},
+      getComputedStyle};
     ctx.window={addEventListener(){},location:ctx.location}; ctx.self=ctx;
     vm.createContext(ctx); vm.runInContext(read('shared.js'),ctx); vm.runInContext(read('content.js'),ctx);
-    return {doc,sent};
+    return {doc,sent,fire:(m,cb)=>listeners.forEach((f)=>f(m,{},cb||function(){}))};
   }
   const base={autoApply:true,settings:{technique:'overlay',scheme:'sepia',opacity:0.55,contrastGuard:true},rules:[],exclusions:[]};
   const {doc}=runContent(base); await wait(60);
@@ -99,6 +128,71 @@ function loadTCC(src){ const c={}; vm.createContext(c); vm.runInContext(src,c); 
   ck('reduced motion injected', !!a11y.getElementById('tcc-motion-style'));
   ck('signal off sends nothing', runContent(base).sent.length===0);
   ck('signal on sends', runContent({...base,settings:{...base.settings,tabStripSignal:true}}).sent.length===1);
+
+  // A cold service worker can answer well after the fallback timer. The manual
+  // colour must still win, instead of the discarded late reply leaving the
+  // rule-driven paint on screen for the rest of the page's life.
+  const manualRed={action:'apply',technique:'overlay',color:'#FF0000',opacity:0.5,blend:'normal',
+    text:'#000000',textSpacing:false,reducedMotion:false,contrastGuard:false,tabStripSignal:false};
+  const slow=(await (async()=>{
+    const r=runContent(base,{delay:260,manual:manualRed}); await wait(190);
+    const provisional=r.doc.getElementById('tcc-overlay-host').shadow.children[0].style.backgroundColor;
+    await wait(220);
+    return {r,provisional,bg:r.doc.getElementById('tcc-overlay-host').shadow.children[0].style.backgroundColor};
+  })());
+  ck('paints from rules before the worker wakes', /rgba\(244, 236, 216/.test(slow.provisional), slow.provisional);
+  ck('late per-tab style corrects the paint', /rgba\(255, 0, 0/.test(slow.bg), slow.bg);
+  const never=(await (async()=>{const r=runContent(base,{noReply:true}); await wait(250); return r;})());
+  ck('silent worker still paints', !!never.doc.getElementById('tcc-overlay-host'));
+
+  // The old single-flight guard swallowed a refresh issued while a worker call
+  // was outstanding, and a superseded evaluate could still paint over the newer
+  // one's decision. Both show up here: the page must end on green, the reply from
+  // the discarded first evaluate must not be what is on screen.
+  const raced=(await (async()=>{
+    const cfg={...base,settings:{...base.settings,tabStripSignal:true}};
+    const red={...manualRed,tabStripSignal:true};
+    const green={...manualRed,color:'#00FF00',tabStripSignal:true};
+    const r=runContent(cfg,{delay:120,manualList:[red,green]});
+    await wait(60); r.fire({type:'tcc:refresh'});
+    await wait(450);
+    return {r,bg:r.doc.getElementById('tcc-overlay-host').shadow.children[0].style.backgroundColor};
+  })());
+  ck('a refresh during a pending worker call repaints', /rgba\(0, 255, 0/.test(raced.bg), raced.bg);
+  ck('the stale evaluate reports nothing', raced.r.sent.length===1
+    && raced.r.sent[0].style.color==='#00FF00',
+    'colors='+JSON.stringify(raced.r.sent.map((m)=>m.style&&m.style.color)));
+
+  // The contrast preview has to see what the guardrail sees, which means our own
+  // !important fill must not be mistaken for the page underneath it.
+  const probe=(await (async()=>{const r=runContent(base); await wait(60); let out=null;
+    r.fire({type:'tcc:probePage'},(res)=>{out=res;}); return {r,out};})());
+  ck('probe reports page colours', probe.out && probe.out.bg==='#ffffff' && probe.out.fg==='#000000',
+    JSON.stringify(probe.out));
+  ck('probe reports a clean sample', probe.out && probe.out.sampled===true && probe.out.partial===false);
+  const filled=(await (async()=>{
+    const r=runContent({...base,settings:{...base.settings,technique:'background',color:'#0000FF'}});
+    await wait(60); let out=null; r.fire({type:'tcc:probePage'},(res)=>{out=res;});
+    return {out, sheet:!!r.doc.getElementById('tcc-page-style')};})());
+  ck('a fill was actually live for that probe', filled.sheet);
+  ck('probe ignores our own fill', filled.out && filled.out.bg==='#ffffff' && filled.out.fg==='#000000',
+    JSON.stringify(filled.out));
+
+  const darkSample=(await (async()=>{const r=runContent(base,{pageBg:'rgb(20, 20, 30)',pageFg:'rgb(230, 230, 230)'});
+    await wait(60); let out=null; r.fire({type:'tcc:probePage'},(res)=>{out=res;}); return out;})());
+  ck('probe reports a dark page', darkSample && darkSample.bg==='#14141e' && darkSample.fg==='#e6e6e6',
+    JSON.stringify(darkSample));
+
+  // 1.4.12 is about making room for text, not relaying out the whole document.
+  const spacing=(await (async()=>{
+    const r=runContent({...base,settings:{...base.settings,textSpacing:true}}); await wait(60); return r;})())
+    .doc.getElementById('tcc-a11y-style').textContent;
+  ck('spacing leaves bare layout boxes alone', !/html\[data-tcc\] div/.test(spacing)
+    && !/html\[data-tcc\] span/.test(spacing), spacing);
+  ck('spacing still covers prose blocks', /html\[data-tcc\] p/.test(spacing)
+    && /html\[data-tcc\] li/.test(spacing) && /blockquote/.test(spacing));
+  ck('spacing honours the author opt-out', /data-tcc-spacing="off"/.test(spacing));
+  ck('spacing still wins over the page', /!important/.test(spacing));
 }
 
 // ---------- background ----------
@@ -127,6 +221,26 @@ function loadTCC(src){ const c={}; vm.createContext(c); vm.runInContext(src,c); 
     ck('demo rule disabled', b.local.tccConfig.rules.every(r=>r.enabled===false)); }
   { const b=runBg(); b.L.message[0]({type:'tcc:setTabStyle',tabId:7,style:{color:'#FF0000'}},{},()=>{}); await wait();
     ck('per-tab style stored', b.session.tabStyles['7'].color==='#FF0000'); }
+  { const b=runBg();
+    b.L.message[0]({type:'tcc:setTabStyle',tabId:3,style:{color:'#333333'}},{},()=>{});
+    b.L.message[0]({type:'tcc:setTabStyle',tabId:4,style:{color:'#444444'}},{},()=>{});
+    await wait();
+    ck('concurrent per-tab writes both land', !!(b.session.tabStyles['3']&&b.session.tabStyles['4']),
+      JSON.stringify(b.session.tabStyles)); }
+  { const b=runBg();
+    b.L.message[0]({type:'tcc:setTabStyle',tabId:9,style:{color:'#FF0000',tabStripSignal:false}},{},()=>{});
+    await wait();
+    ck('no favicon dot unless the signal is on',
+      !b.calls.executeScript.some(s=>s.func&&s.func.name==='decorateFavicon'),
+      b.calls.executeScript.map(s=>s.func&&s.func.name).join(',')); }
+  { const cfg={settings:{},favorites:['#f00'],rules:[],exclusions:[]};
+    const b=runBg({local:{tccConfig:cfg},tabs:[{id:1,url:'https://e.com/'}]});
+    b.L.command[0]('cycle'); b.L.command[0]('cycle'); await wait(60);
+    ck('two quick presses advance two steps', b.session.tabStyles['1'].color==='#00FF00',
+      b.session.tabStyles['1'].color); }
+  { const b=runBg({local:{tccConfig:{settings:{},favorites:['#f00'],rules:[],exclusions:[]}},tabs:[{id:1,url:'chrome://x'}]});
+    b.L.command[0]('cycle'); await wait();
+    ck('cycle refused on a restricted page', !b.session.tabStyles||!b.session.tabStyles['1']); }
   { const b=runBg({session:{tabStyles:{'7':{color:'#0F0'}}}});
     let out=null; b.L.message[0]({type:'tcc:getTabStyle'},{tab:{id:7}},(r)=>{out=r;}); await wait();
     ck('getTabStyle', out && out.style.color==='#0F0'); }

@@ -44,6 +44,12 @@
       "suggested_key": { "default": "Alt+Shift+2" },
       "description": "Apply favorite color 2"
     },
+    "favorite-3": {
+      "description": "Apply favorite color 3 (bind it on the shortcuts page)"
+    },
+    "favorite-4": {
+      "description": "Apply favorite color 4 (bind it on the shortcuts page)"
+    },
     "reset": {
       "suggested_key": { "default": "Alt+Shift+R" },
       "description": "Reset the active tab's color"

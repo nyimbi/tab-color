@@ -2,6 +2,13 @@
 
 // Runs at document_start in an isolated world. shared.js is listed first in
 // content_scripts.js, so self.TCC is already defined here.
+//
+// The manifest pins all_frames:false on purpose. The overlay is a fixed,
+// top-most layer in the top frame, so iframe content is tinted by it; running
+// this script in every frame as well would stack a second tint over the first
+// and double the effect. The same is not true of the background technique, which
+// only fills the top frame — a page whose real content lives in an iframe is
+// painted around it, which is why samplePageColors() reports `partial`.
 
 (function () {
   if (window.__tccContentLoaded) return;
@@ -17,7 +24,6 @@
   let overlayHost = null;
   let shadowLayer = null;
   let lastHref = location.href;
-  let applying = false;
 
   function removeNode(id) {
     const el = document.getElementById(id);
@@ -75,6 +81,10 @@
     const root = document.documentElement;
     let bg = '#FFFFFF';
     let fg = '#000000';
+    // A frame with no styled body/html at all (common at document_start and in
+    // frame stubs) has nothing measured, so the caller can say so instead of
+    // presenting the white-on-black defaults as if they had been observed.
+    let painted = false;
     try {
       const bodyStyle = body ? getComputedStyle(body) : null;
       const rootStyle = root ? getComputedStyle(root) : null;
@@ -82,14 +92,35 @@
         || (rootStyle && rootStyle.backgroundColor) || '';
       if (rawBg && !/rgba\(0,\s*0,\s*0,\s*0\)/.test(rawBg)) {
         bg = T.cssColorToHex(rawBg);
+        painted = true;
       }
       const rawFg = (bodyStyle && bodyStyle.color)
         || (rootStyle && rootStyle.color) || '';
-      if (rawFg) fg = T.cssColorToHex(rawFg);
+      if (rawFg) {
+        fg = T.cssColorToHex(rawFg);
+        painted = true;
+      }
     } catch (e) {
       // Fall back to the defaults above.
     }
-    return { bg, fg };
+    const hasFrames = !!(document.querySelector && document.querySelector('iframe, frame'));
+    return { bg, fg, partial: !painted || hasFrames, sampled: painted };
+  }
+
+  // Our own background rules are `!important`, so probing while one is live
+  // would read back the fill rather than the page underneath. Toggling the
+  // sheet off is not repainted before it is restored, so this costs a style
+  // recalculation and no visible flicker.
+  function withOwnRulesOff(read) {
+    const sheet = document.getElementById(STYLE_ID);
+    if (!sheet) return read();
+    const was = sheet.disabled;
+    sheet.disabled = true;
+    try {
+      return read();
+    } finally {
+      sheet.disabled = was;
+    }
   }
 
   function applyTextSpacing(on) {
@@ -97,13 +128,22 @@
     if (!on) return;
     const style = document.createElement('style');
     style.id = A11Y_ID;
-    style.textContent = [
-      'html[data-tcc] p, html[data-tcc] li, html[data-tcc] div, html[data-tcc] span {',
+    // 1.4.12 asks for the spacing to be *available*; forcing it everywhere is
+    // another matter. `div` and `span` are layout boxes far more often than they
+    // are prose, and rewriting them with !important reflows navigation, grids
+    // and toolbars site-wide. Restrict to elements that actually carry running
+    // text, and honour `data-tcc-spacing="off"` for authors who know better.
+    const prose = 'p, li, dd, dt, blockquote, figcaption, caption, address, summary';
+    const scope = prose.split(', ')
+      .map((tag) => 'html[data-tcc] ' + tag + ':not([data-tcc-spacing="off"])'
+        + ':not([data-tcc-spacing="off"] *)')
+      .join(',\n');
+    style.textContent = scope + ' {\n' + [
       '  line-height: 1.5 !important;',
       '  letter-spacing: 0.12em !important;',
       '  word-spacing: 0.16em !important;',
       '}'
-    ].join('\n');
+    ].join('\n') + '\n';
     (document.head || document.documentElement).appendChild(style);
   }
 
@@ -239,52 +279,56 @@
     }
   }
 
+  // Each call owns a generation number. The worker is a service worker and may
+  // be asleep, so waiting for it must not be the only path to rendering — a
+  // rule-driven paint goes out on a timer and is corrected when the worker
+  // eventually reports a per-tab style. The generation lets a newer evaluate
+  // invalidate an older one's late reply rather than the other way round, which
+  // is also what makes a refresh issued during a pending window take effect
+  // instead of being dropped.
+  let evaluateSeq = 0;
+
   function evaluate(config) {
-    if (applying) return;
-    applying = true;
+    const seq = ++evaluateSeq;
 
     if (!config || config.autoApply === false) {
       clearAll();
-      applying = false;
       return;
     }
     if (T.isExcluded(config.exclusions, location.href)) {
       clearAll();
-      applying = false;
       return;
     }
 
     // A style applied explicitly to this tab wins over rule-driven styling, so
-    // choosing a colour in the popup is not undone by the next refresh. The
-    // worker is a service worker and may be asleep, so this must not be the
-    // only path to rendering: fall back to rules if it does not answer.
-    let settled = false;
-    const finish = (manual) => {
-      if (settled) return;
-      settled = true;
-      try {
-        if (manual) {
-          render(manual);
-        } else {
-          const rule = T.pickRule(config.rules, location.href);
-          render(T.styleFrom(rule, config.settings));
-        }
-      } finally {
-        applying = false;
-      }
+    // choosing a colour in the popup is not undone by the next refresh.
+    const renderFromRules = () => {
+      const rule = T.pickRule(config.rules, location.href);
+      render(T.styleFrom(rule, config.settings));
     };
 
-    const timer = setTimeout(() => finish(null), 150);
+    let provisional = false;
+    const timer = setTimeout(() => {
+      if (seq !== evaluateSeq) return;
+      provisional = true;
+      renderFromRules();
+    }, 150);
 
     try {
       chrome.runtime.sendMessage({ type: 'tcc:getTabStyle' }, function (response) {
         clearTimeout(timer);
+        if (seq !== evaluateSeq) return;
         const manual = !chrome.runtime.lastError && response && response.style;
-        finish(manual || null);
+        if (manual) {
+          render(manual);
+        } else if (!provisional) {
+          renderFromRules();
+        }
       });
     } catch (e) {
       clearTimeout(timer);
-      finish(null);
+      if (seq !== evaluateSeq) return;
+      if (!provisional) renderFromRules();
     }
   }
 
@@ -326,10 +370,30 @@
 
   try {
     chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
-      if (!message || message.type !== 'tcc:refresh') return;
-      lastReported = '';
-      loadAndEvaluate();
-      sendResponse({ ok: true });
+      if (!message || !message.type) return;
+
+      if (message.type === 'tcc:refresh') {
+        lastReported = '';
+        loadAndEvaluate();
+        sendResponse({ ok: true });
+        return;
+      }
+
+      // The popup measures the same thing the contrast guardrail will, so it has
+      // to be told what the guardrail would actually see. `partial` is set when
+      // the sample is a default or the page carries frames the top-frame tint
+      // cannot reach through a fill, so the readout can qualify its own number.
+      if (message.type === 'tcc:probePage') {
+        const page = withOwnRulesOff(samplePageColors);
+        sendResponse({
+          ok: true,
+          bg: page.bg,
+          fg: page.fg,
+          sampled: page.sampled,
+          partial: page.partial,
+          technique: current ? current.technique : null
+        });
+      }
     });
   } catch (e) {
     // Context invalidated.

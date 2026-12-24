@@ -32,6 +32,28 @@ function setStatus(message, kind) {
 // scheme dropdown do not silently contradict each other.
 let customColorActive = false;
 
+// The active tab's own colours, read from the content script: { bg, fg,
+// sampled, partial }. Null until probed (and always null on a page we cannot
+// reach), which renderContrast reports as an assumption rather than hiding.
+let pageSample = null;
+
+async function probePage(tabId) {
+  try {
+    const response = await chrome.tabs.sendMessage(tabId, { type: 'tcc:probePage' });
+    if (response && response.bg && response.fg) {
+      return {
+        bg: response.bg,
+        fg: response.fg,
+        sampled: response.sampled !== false,
+        partial: response.partial === true
+      };
+    }
+  } catch (e) {
+    // No content script on this page; fall back to the scheme-on-white model.
+  }
+  return null;
+}
+
 function effectiveColor() {
   if (selectedTechnique === 'background') return selectedColor;
   if (customColorActive) return selectedColor;
@@ -61,20 +83,31 @@ function renderContrast() {
 
   const scheme = T.SCHEMES[selectedScheme] || T.SCHEMES.sepia;
   const blend = scheme.blend || 'normal';
-  const ratio = T.effectiveContrast(color, opacity, scheme.text, '#FFFFFF', blend);
-  const safe = T.findSafeAlpha(color, scheme.text, '#FFFFFF', opacity, 0.15, blend);
-  let text = 'Text contrast ' + ratio.toFixed(2) + ':1';
+  // The overlay does not recolor text — it tints whatever the page already
+  // paints. So the pair to measure is the page's own text on the page's own
+  // background, which is exactly what the content script samples. Assuming a
+  // white page makes this number disagree with the guardrail that runs on load.
+  const text = pageSample ? pageSample.fg : scheme.text;
+  const bg = pageSample ? pageSample.bg : '#FFFFFF';
+  const ratio = T.effectiveContrast(color, opacity, text, bg, blend);
+  const safe = T.findSafeAlpha(color, text, bg, opacity, 0.15, blend);
+  let text2 = 'Text contrast ' + ratio.toFixed(2) + ':1';
+  if (!pageSample) text2 += ' (scheme on white)';
   const guarded = ratio < T.MIN_CONTRAST && $('contrastGuard').checked;
   if (guarded) {
     // A lowered opacity only helps if it actually clears the minimum. At the
     // floor it may not, and saying "lowers opacity to 15%" then would present
     // an unreadable page as a fix.
-    text += safe.meetsMinimum
+    text2 += safe.meetsMinimum
       ? ' → guardrail lowers opacity to ' + Math.round(safe.alpha * 100) + '%'
       : ' → cannot reach ' + T.MIN_CONTRAST + ':1 even at ' +
         Math.round(safe.alpha * 100) + '%; pick a darker colour';
+  } else if (pageSample && pageSample.partial) {
+    // Iframes keep their own colours under a background fill, so a sample taken
+    // from the top frame is not the whole page. Say so rather than implying it.
+    text2 += ' (top frame only)';
   }
-  el.textContent = text;
+  el.textContent = text2;
   const ok = ratio >= T.MIN_CONTRAST || (guarded && safe.meetsMinimum);
   el.className = 'contrast' + (ok ? '' : ' fail');
 }
@@ -376,6 +409,7 @@ async function loadState() {
   syncModeUi();
 
   activeTab = await getActiveTab();
+  pageSample = null;
   const url = activeTab ? (activeTab.url || activeTab.pendingUrl || '') : '';
   if (!activeTab) {
     setStatus('No active tab.', 'error');
@@ -384,7 +418,10 @@ async function loadState() {
   } else if (T.isExcluded(config.exclusions, url)) {
     setStatus('This site is on the exclusion list.', 'info');
   } else {
-    // Show what is actually on the page, not just the saved defaults.
+    // Show what is actually on the page, not just the saved defaults. The probe
+    // comes first so the contrast readout measures the page it is describing.
+    pageSample = await probePage(activeTab.id);
+    renderContrast();
     const applied = await readAppliedStyle(activeTab.id);
     adoptStyle(applied);
     if (!applied && isGrouped(activeTab)) {

@@ -134,17 +134,30 @@
   function findSafeAlpha(tint, textHex, bgHex, desired, min, blendMode) {
     const floor = typeof min === 'number' ? min : 0.15;
     const start = clamp(desired, floor, 1);
-    for (let i = Math.round(start * 100); i >= Math.round(floor * 100); i -= 5) {
+    const floorIndex = Math.round(floor * 100);
+
+    // Honour exactly what was asked for whenever it already clears the minimum.
+    const startRatio = effectiveContrast(tint, start, textHex, bgHex, blendMode);
+    if (startRatio >= MIN_CONTRAST) {
+      return { alpha: start, contrast: startRatio, adjusted: false, meetsMinimum: true };
+    }
+
+    // Otherwise step down on a grid anchored to the floor, not to the requested
+    // value: an off-grid request such as 43% must not come back as 38%, and a
+    // result that was only reached by stepping *below* the request is the one
+    // case where `adjusted` is honestly true.
+    const startIndex = floorIndex + Math.floor((Math.round(start * 100) - floorIndex) / 5) * 5;
+    for (let i = startIndex; i >= floorIndex; i -= 5) {
       const alpha = i / 100;
       const ratio = effectiveContrast(tint, alpha, textHex, bgHex, blendMode);
       if (ratio >= MIN_CONTRAST) {
-        return { alpha, contrast: ratio, adjusted: alpha !== start, meetsMinimum: true };
+        return { alpha, contrast: ratio, adjusted: alpha < start, meetsMinimum: true };
       }
     }
     // Nothing at or above the floor clears the minimum; the page is unreadable
     // whatever we do. Report it so callers do not present this as success.
     const ratio = effectiveContrast(tint, floor, textHex, bgHex, blendMode);
-    return { alpha: floor, contrast: ratio, adjusted: true, meetsMinimum: ratio >= MIN_CONTRAST };
+    return { alpha: floor, contrast: ratio, adjusted: floor < start, meetsMinimum: ratio >= MIN_CONTRAST };
   }
 
   function cssColorToHex(css) {

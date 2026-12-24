@@ -114,7 +114,12 @@ const chrome = {
     async query() {
       return [{ id: 7, index: 0, groupId: -1, url: 'https://example.com/page' }];
     },
-    async sendMessage() { return { ok: true }; }
+    async sendMessage(id, msg) {
+      // The content script's answer to a page probe; absent means "unreachable
+      // page", which the readout has to fall back on an assumption for.
+      if (msg && msg.type === 'tcc:probePage' && opts.pageSample) return opts.pageSample;
+      return { ok: true };
+    }
   },
   runtime: {
     async sendMessage(msg) {
@@ -374,6 +379,41 @@ return { ctx, T, document, chrome, sent, store, elements, getElement,
   ck('an unreachable guardrail is marked as failing',
     contrast.getElement('contrast').className.indexOf('fail') >= 0,
     contrast.getElement('contrast').className);
+
+  // 11. The readout must measure the page the guardrail will actually see. Grey
+  //     body text on white cannot reach 4.5:1 under any tint, while the scheme
+  //     model it replaces reported a comfortable 12:1 for the same settings.
+  const grey = boot({ pageSample: { bg: '#FFFFFF', fg: '#808080', sampled: true, partial: false } });
+  await grey.ready;
+  const greyText = grey.getElement('contrast').textContent;
+  ck('a measured page drives the readout', /cannot reach/.test(greyText), greyText);
+  ck('a measured failure is marked failing',
+    grey.getElement('contrast').className.indexOf('fail') >= 0, grey.getElement('contrast').className);
+  ck('a measured page is not labelled an assumption',
+    greyText.indexOf('scheme on white') === -1, greyText);
+
+  // 12. When the probe cannot be answered the number is a guess, and it says so.
+  const unprobed = boot();
+  await unprobed.ready;
+  ck('an unmeasured page is labelled an assumption',
+    /scheme on white/.test(unprobed.getElement('contrast').textContent),
+    unprobed.getElement('contrast').textContent);
+
+  // 13. A frame-bearing sample is qualified rather than presented as the whole page.
+  const framed = boot({ pageSample: { bg: '#14141e', fg: '#e6e6e6', sampled: true, partial: true } });
+  await framed.ready;
+  const framedText = framed.getElement('contrast').textContent;
+  ck('a partial sample is qualified', /top frame only/.test(framedText), framedText);
+  ck('a partial sample is not called failing',
+    framed.getElement('contrast').className.indexOf('fail') === -1, framed.getElement('contrast').className);
+
+  // The identity branch never claims to measure the page: it sets the text itself.
+  framed.modeButtons[1].dispatch('click');
+  const identityText = framed.getElement('contrast').textContent;
+  ck('identity states its own text colour', /black text\)|white text\)/.test(identityText), identityText);
+  ck('identity drops the page-sample qualifier',
+    identityText.indexOf('top frame only') === -1 && identityText.indexOf('scheme on white') === -1,
+    identityText);
 
   console.log(pass + ' passed, ' + fail + ' failed');
   process.exit(fail === 0 ? 0 : 1);
