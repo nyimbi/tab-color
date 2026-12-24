@@ -12,7 +12,8 @@ extension and it runs.
 
 ## Install
 
-1. `git clone git@github.com:nyimbi/tab-color.git` (or download the folder).
+1. `git clone https://github.com/nyimbi/tab-color.git` (or download the ZIP from the repo
+   page).
 2. Open `chrome://extensions`, turn on **Developer mode** (top right).
 3. **Load unpacked** → select the `tab_color` folder.
 4. Pin the icon. Visit any article, click the icon, press **Apply**.
@@ -188,3 +189,9 @@ in frames. Storage is `chrome.storage.local` for the config and
 `chrome.storage.session` for per-tab colours, both readable only by this extension.
 `<all_urls>` and `scripting` are required because the feature is "tint any page you
 visit" and the favicon dot is drawn by injecting a self-contained function into the tab.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Copyright 2026 Nyimbi Odero. Do whatever you like with it,
+including selling derivatives; no warranty is offered, and the attribution notice has to
+travel with substantial copies.
