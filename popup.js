@@ -279,7 +279,7 @@ async function apply() {
       colored++;
     }
     setStatus('Colored ' + colored + ' of ' + tabs.length +
-      ' tabs in this group, alternating. Group colours fill the background.', 'info');
+      ' tabs in this group, each its own colour. Group colours fill the background.', 'info');
   } else {
     // The content script owns rendering, so the technique, opacity, blend mode
     // and contrast guard the user picked are the ones actually applied.
@@ -425,7 +425,7 @@ async function loadState() {
     const applied = await readAppliedStyle(activeTab.id);
     adoptStyle(applied);
     if (!applied && isGrouped(activeTab)) {
-      setStatus('Grouped tab: Apply colors the whole group, alternating.', 'info');
+      setStatus('Grouped tab: Apply gives every tab in the group its own colour.', 'info');
     }
   }
 
