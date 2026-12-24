@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Tab Color Changer</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --fg: #111;
+      --bg: #fff;
+      --muted: #555;
+      --line: #ccc;
+      --accent: #1a73e8;
+      --error: #b00020;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #eee; --bg: #1c1c1c; --muted: #aaa; --line: #444; --accent: #8ab4f8; --error: #ff8a9b; }
+    }
+    * { box-sizing: border-box; }
+    body {
+      width: 300px;
+      margin: 0;
+      padding: 10px 12px 12px;
+      font: 12px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: var(--fg);
+      background: var(--bg);
+    }
+    h1 { font-size: 12px; margin: 0 0 8px; letter-spacing: 0.02em; text-transform: uppercase; color: var(--muted); }
+    fieldset { border: 0; margin: 0 0 8px; padding: 0; }
+    legend { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 4px; }
+    .row { display: flex; gap: 4px; flex-wrap: wrap; }
+    .row > * { flex: 1 1 auto; }
+    button, select, input[type="text"], input[type="number"] {
+      font: inherit; color: inherit; background: transparent;
+      border: 1px solid var(--line); border-radius: 6px; padding: 6px;
+    }
+    button { cursor: pointer; }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: default; }
+    button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    @media (prefers-color-scheme: dark) { .primary { color: #06121f; } }
+    .swatches { display: flex; gap: 4px; justify-content: center; margin: 2px 0 6px; }
+    .swatch {
+      width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(0,0,0,0.3);
+      cursor: pointer; padding: 0; flex: 0 0 auto;
+    }
+    .swatch[aria-current="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .swatch.favorite::after { content: "★"; font-size: 9px; color: #fff; text-shadow: 0 0 2px #000; display: block; line-height: 16px; }
+    #status { min-height: 1.5em; font-size: 11px; word-break: break-word; margin-top: 4px; }
+    #status.error { color: var(--error); }
+    #status.info { color: var(--muted); }
+    .contrast { font-size: 10px; color: var(--muted); text-align: center; margin-top: 2px; }
+    .contrast.fail { color: var(--error); }
+    .mini { font-size: 10px; color: var(--muted); }
+    #customRow { display: flex; gap: 4px; align-items: center; }
+    #customColor { width: 34px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; }
+    label.check { display: flex; align-items: center; gap: 5px; font-size: 11px; margin: 2px 0; }
+    hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
+    a.link { color: var(--accent); font-size: 11px; text-decoration: none; }
+    a.link:hover { text-decoration: underline; }
+    #help {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+    .help-block { margin-bottom: 7px; }
+    .help-block:last-child { margin-bottom: 0; }
+    .help-block strong { color: var(--fg); }
+    kbd {
+      font: 10px/1 ui-monospace, Menlo, monospace;
+      border: 1px solid var(--line);
+      border-bottom-width: 2px;
+      border-radius: 3px;
+      padding: 1px 4px;
+      color: var(--fg);
+    }
+    #openHelp { flex: 0 0 32px; }
+    #help[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Tab Color</h1>
+
+  <fieldset>
+    <legend>Mode</legend>
+    <div class="row">
+      <button id="modeComfort" data-mode="comfort" aria-pressed="true">Comfort</button>
+      <button id="modeIdentity" data-mode="identity" aria-pressed="false">Identity</button>
+    </div>
+    <div class="mini" id="techniqueHint"></div>
+  </fieldset>
+
+  <fieldset id="schemeField">
+    <legend>Scheme <span id="schemeOverridden" class="mini"></span></legend>
+    <select id="scheme"></select>
+  </fieldset>
+
+  <fieldset>
+    <legend>Color</legend>
+    <div class="swatches" id="swatches"></div>
+    <div id="customRow">
+      <input type="color" id="customColor" value="#F4ECD8" aria-label="Custom color">
+      <button id="addFavorite" title="Save as favorite">★ Save</button>
+      <button id="removeFavorite" title="Remove from favorites">Remove</button>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Opacity <span id="opacityValue" class="mini"></span></legend>
+    <input type="range" id="opacity" min="5" max="100" step="5" style="width:100%">
+    <div class="contrast" id="contrast"></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Options</legend>
+    <label class="check"><input type="checkbox" id="contrastGuard"> Contrast guardrail</label>
+    <label class="check"><input type="checkbox" id="textSpacing"> Text spacing (WCAG 1.4.12)</label>
+    <label class="check"><input type="checkbox" id="reducedMotion"> Reduced motion</label>
+    <label class="check"><input type="checkbox" id="tabStripSignal"> Signal in tab strip</label>
+  </fieldset>
+
+  <hr>
+
+  <div class="row">
+    <button id="apply" class="primary" disabled>Apply</button>
+    <button id="reset" disabled>Reset</button>
+  </div>
+
+  <div class="row" style="margin-top:6px">
+    <button id="openOptions">Rules &amp; exclusions</button>
+    <button id="openHelp" title="What the controls do">?</button>
+  </div>
+
+  <div id="onboarding" hidden>
+    <div class="help-block">
+      <strong>Pick a colour, then Apply.</strong> Comfort tints the page for
+      reading; Identity fills the background so you can tell tabs apart. In
+      Comfort a scheme sets the colour until you pick one yourself.
+    </div>
+    <div class="help-block">
+      Colours follow you to new pages on the same tab. To colour sites
+      automatically, add a rule under
+      <a class="link" id="onboardingRules" href="#">Rules &amp; exclusions</a>.
+    </div>
+    <div class="row">
+      <button id="dismissOnboarding">Got it</button>
+    </div>
+  </div>
+
+  <div id="help" hidden>
+    <div class="help-block">
+      <strong>Comfort</strong> tints the page for reading. A translucent layer
+      sits on top and leaves the layout, images, and text alone; light schemes
+      use multiply blending so dark text stays dark.
+    </div>
+    <div class="help-block">
+      <strong>Identity</strong> fills the page background with a solid colour so
+      you can tell tabs apart at a glance. It hides background images and
+      overrides the page's own text colour.
+    </div>
+    <div class="help-block">
+      <strong>Contrast guardrail</strong> lowers the tint strength automatically
+      when it would make text hard to read. The line under the slider shows the
+      measured ratio and whether it was adjusted.
+    </div>
+    <div class="help-block">
+      <strong>Signal in tab strip</strong> also colours the group pill and adds a
+      dot to the favicon, so colours are visible before you switch tabs.
+    </div>
+    <div class="help-block">
+      <strong>Grouped tabs:</strong> Apply colours every tab in the group with
+      alternating colours, ordered left to right.
+    </div>
+    <div class="help-block">
+      <strong>Keyboard:</strong> <kbd>Alt+Shift+C</kbd> cycle ·
+      <kbd>Alt+Shift+1</kbd>/<kbd>2</kbd> favorites ·
+      <kbd>Alt+Shift+R</kbd> reset.
+      <a class="link" id="openShortcuts" href="#">Change shortcuts</a>
+    </div>
+  </div>
+
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <script src="shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

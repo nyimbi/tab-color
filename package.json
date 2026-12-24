@@ -1,0 +1,9 @@
+{
+  "name": "tab-color-changer",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Chrome extension: colour page backgrounds per tab, with schemes, rules, and tab-group awareness.",
+  "scripts": {
+    "test": "node tests/run.js"
+  }
+}

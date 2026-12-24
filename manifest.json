@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "Tab Color Changer",
+  "version": "2.0",
+  "description": "Tints any page for comfort or marks tabs by color, with rules, favorites, and keyboard shortcuts.",
+  "permissions": [
+    "scripting",
+    "storage",
+    "tabs",
+    "tabGroups"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["shared.js", "content.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Tab color"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "cycle": {
+      "suggested_key": { "default": "Alt+Shift+C" },
+      "description": "Cycle the active tab's color"
+    },
+    "favorite-1": {
+      "suggested_key": { "default": "Alt+Shift+1" },
+      "description": "Apply favorite color 1"
+    },
+    "favorite-2": {
+      "suggested_key": { "default": "Alt+Shift+2" },
+      "description": "Apply favorite color 2"
+    },
+    "reset": {
+      "suggested_key": { "default": "Alt+Shift+R" },
+      "description": "Reset the active tab's color"
+    }
+  }
+}
